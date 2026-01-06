@@ -1,0 +1,1059 @@
+local input_service = input
+local render_service = render
+local function json_encode(val)
+    local t = type(val)
+    if t == "nil" then return "null"
+    elseif t == "boolean" then return tostring(val)
+    elseif t == "number" then return tostring(val)
+    elseif t == "string" then return string.format("%q", val)
+    elseif t == "table" then
+        local is_arr = true
+        local max_idx = 0
+        for k, _ in pairs(val) do
+            if type(k) ~= "number" then is_arr = false break end
+            if k > max_idx then max_idx = k end
+        end
+        if is_arr then
+            for i = 1, max_idx do
+                if val[i] == nil then is_arr = false break end
+            end
+        end
+        local parts = {}
+        if is_arr then
+            for i, v in ipairs(val) do
+                table.insert(parts, json_encode(v))
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        else
+            for k, v in pairs(val) do
+                table.insert(parts, string.format("%q:%s", tostring(k), json_encode(v)))
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+    end
+    return "null"
+end
+local function json_decode(str)
+    local pos = 1
+    local len = #str
+    local function skip_ws()
+        while pos <= len do
+            local c = string.sub(str, pos, pos)
+            if c == " " or c == "\t" or c == "\n" or c == "\r" then pos = pos + 1
+            else break end
+        end
+    end
+    local function read_val()
+        skip_ws()
+        local c = string.sub(str, pos, pos)
+        if c == '"' then
+            local next_p = pos + 1
+            while next_p <= len do
+                if string.sub(str, next_p, next_p) == '"' and string.sub(str, next_p-1, next_p-1) ~= '\\' then break end
+                next_p = next_p + 1
+            end
+            local s = string.sub(str, pos + 1, next_p - 1)
+            pos = next_p + 1
+            return s
+        elseif c == '{' then
+            pos = pos + 1
+            local obj = {}
+            skip_ws()
+            if string.sub(str, pos, pos) == '}' then pos = pos + 1 return obj end
+            while true do
+                local key = read_val()
+                skip_ws()
+                pos = pos + 1 
+                local val = read_val()
+                obj[key] = val
+                skip_ws()
+                local nc = string.sub(str, pos, pos)
+                pos = pos + 1
+                if nc == '}' then return obj end
+            end
+        elseif c == '[' then
+            pos = pos + 1
+            local arr = {}
+            skip_ws()
+            if string.sub(str, pos, pos) == ']' then pos = pos + 1 return arr end
+            while true do
+                table.insert(arr, read_val())
+                skip_ws()
+                local nc = string.sub(str, pos, pos)
+                pos = pos + 1
+                if nc == ']' then return arr end
+            end
+        elseif c == 't' then pos = pos + 4 return true
+        elseif c == 'f' then pos = pos + 5 return false
+        elseif c == 'n' then pos = pos + 4 return nil
+        else
+            local start = pos
+            while pos <= len do
+                local ch = string.sub(str, pos, pos)
+                if string.match(ch, "[%d%.%-eE]") then pos = pos + 1
+                else break end
+            end
+            return tonumber(string.sub(str, start, pos - 1))
+        end
+    end
+    return read_val()
+end
+local Library = {}
+Library.flags = {}
+Library.elements = {}
+Library.json_encode = json_encode
+Library.json_decode = json_decode
+local colors = {
+    bg = color(0.035, 0.035, 0.035, 1),
+    header = color(0, 0, 0, 0),
+    item_bg = color(0.18, 0.18, 0.18, 1),
+    element_bg = color(0.063, 0.063, 0.063, 1),
+    text = color(0.9, 0.9, 0.9, 1),
+    accent = color(0.91, 0.64, 0.90, 1),
+    hover = color(0.25, 0.25, 0.25, 1),
+    tab_active = color(0.063, 0.063, 0.063, 1),
+    tab_inactive = color(0.063, 0.063, 0.063, 1),
+    tab_text_inactive = color(0.33, 0.33, 0.33, 1),
+    border_black = color(0, 0, 0, 1),
+    border_frame = color(0.25, 0.25, 0.25, 1),
+    sector_bg = color(0.035, 0.035, 0.035, 1),
+    sector_border_1 = color(0.075, 0.075, 0.071, 1),
+    sector_border_2 = color(0.02, 0.02, 0.02, 1),
+    sector_header = color(0.05, 0.05, 0.05, 1),
+    ctx_bg = color(0.12, 0.12, 0.12, 1),
+    ctx_hover = color(0.25, 0.25, 0.25, 1),
+    ctx_text_selected = color(0.91, 0.64, 0.90, 1)
+}
+local KEY_NAMES = {
+    [0x01] = "MB1", [0x02] = "MB2", [0x04] = "MB3", [0x05] = "MB4", [0x06] = "MB5",
+    [0x08] = "Backspace", [0x09] = "Tab", [0x0D] = "Enter", [0x10] = "Shift", [0x11] = "Ctrl", [0x12] = "Alt",
+    [0x13] = "Pause", [0x14] = "Caps Lock", [0x1B] = "Esc", [0x20] = "Space", [0x21] = "Page Up", [0x22] = "Page Down",
+    [0x23] = "End", [0x24] = "Home", [0x25] = "Left", [0x26] = "Up", [0x27] = "Right", [0x28] = "Down",
+    [0x2D] = "Insert", [0x2E] = "Delete",
+    [0x30] = "0", [0x31] = "1", [0x32] = "2", [0x33] = "3", [0x34] = "4", [0x35] = "5", [0x36] = "6", [0x37] = "7", [0x38] = "8", [0x39] = "9",
+    [0x41] = "A", [0x42] = "B", [0x43] = "C", [0x44] = "D", [0x45] = "E", [0x46] = "F", [0x47] = "G", [0x48] = "H", [0x49] = "I",
+    [0x4A] = "J", [0x4B] = "K", [0x4C] = "L", [0x4D] = "M", [0x4E] = "N", [0x4F] = "O", [0x50] = "P", [0x51] = "Q", [0x52] = "R",
+    [0x53] = "S", [0x54] = "T", [0x55] = "U", [0x56] = "V", [0x57] = "W", [0x58] = "X", [0x59] = "Y", [0x5A] = "Z",
+    [0x60] = "Num 0", [0x61] = "Num 1", [0x62] = "Num 2", [0x63] = "Num 3", [0x64] = "Num 4", [0x65] = "Num 5", [0x66] = "Num 6", [0x67] = "Num 7", [0x68] = "Num 8", [0x69] = "Num 9",
+    [0x70] = "F1", [0x71] = "F2", [0x72] = "F3", [0x73] = "F4", [0x74] = "F5", [0x75] = "F6", [0x76] = "F7", [0x77] = "F8", [0x78] = "F9", [0x79] = "F10", [0x7A] = "F11", [0x7B] = "F12",
+    [0xBA] = ";", [0xBB] = "=", [0xBC] = ",", [0xBD] = "-", [0xBE] = ".", [0xBF] = "/", [0xC0] = "`", [0xDB] = "[", [0xDC] = "\\", [0xDD] = "]", [0xDE] = "'"
+}
+local KEY_CODES = {}
+for code, name in pairs(KEY_NAMES) do KEY_CODES[name] = code end
+local function GetKeyName(keycode)
+    return KEY_NAMES[keycode] or "Key " .. tostring(keycode)
+end
+local function IsMouseInRect(x, y, w, h)
+    local m = input_service.get_mouse_position()
+    return m.x >= x and m.x <= x + w and m.y >= y and m.y <= y + h
+end
+local function DrawDoubleFrame(x, y, w, h)
+    render_service.add_rect(vector2(x, y), vector2(x + w, y + h), colors.border_black, 0, 1)
+    render_service.add_rect(vector2(x - 1, y - 1), vector2(x + w + 1, y + h + 1), colors.border_frame, 0, 1)
+    render_service.add_rect(vector2(x - 2, y - 2), vector2(x + w + 2, y + h + 2), colors.border_black, 0, 1)
+end
+local function DrawGradientLine(x, y, w, col)
+    local center = x + w/2
+    local half_w = w / 2
+    local step_size = 2 
+    for i = 0, w, step_size do
+        local current_x = x + i
+        local dist = math.abs(current_x - center)
+        local alpha_factor = 1 - (dist / half_w)
+        if alpha_factor < 0 then alpha_factor = 0 end
+        alpha_factor = alpha_factor * alpha_factor
+        local r,g,b = col.r, col.g, col.b
+        local step_col = color(r, g, b, col.a * alpha_factor)
+        render_service.add_rect_filled(vector2(current_x, y), vector2(current_x + step_size, y + 1), step_col, 0)
+    end
+end
+local function RGBToHSV(r, g, b)
+    local max, min = math.max(r, g, b), math.min(r, g, b)
+    local h, s, v
+    v = max
+    local d = max - min
+    if max == 0 then s = 0 else s = d / max end
+    if max == min then
+        h = 0
+    else
+        if max == r then
+            h = (g - b) / d + (g < b and 6 or 0)
+        elseif max == g then
+            h = (b - r) / d + 2
+        elseif max == b then
+            h = (r - g) / d + 4
+        end
+        h = h / 6
+    end
+    return h, s, v
+end
+local function HSVToRGB(h, s, v)
+    local r, g, b
+    local i = math.floor(h * 6)
+    local f = h * 6 - i
+    local p = v * (1 - s)
+    local q = v * (1 - f * s)
+    local t = v * (1 - (1 - f) * s)
+    i = i % 6
+    if i == 0 then r, g, b = v, t, p
+    elseif i == 1 then r, g, b = q, v, p
+    elseif i == 2 then r, g, b = p, v, t
+    elseif i == 3 then r, g, b = p, q, v
+    elseif i == 4 then r, g, b = t, p, v
+    elseif i == 5 then r, g, b = v, p, q
+    end
+    return r, g, b
+end
+function Library.CreateWindow(name, width, height)
+    width = width or 550
+    height = height or 550
+    local Window = {
+        name = name,
+        x = 200,
+        y = 200,
+        w = width,
+        h = height,
+        tabs = {},
+        active_tab_index = 1,
+        drag = {dragging = false, off_x = 0, off_y = 0},
+        visible = true,
+        binding_mode = false,
+        context_menu = { open = false, x = 0, y = 0, options = {}, element = nil },
+        color_picker_window = { open = false, x = 0, y = 0, element = nil },
+        active_dropdown = nil,
+        active_slider = nil,
+        active_scrollbar = nil,
+        active_textbox = nil
+    }
+    function Window:AddTab(tab_name)
+        local Tab = { name = tab_name, sectors = {} }
+        function Tab:CreateSector(sec_name, side)
+            local Sector = { name = sec_name, side = side or "left", elements = {} }
+            function Sector:AddButton(arg1, arg2)
+                local text, callback
+                if type(arg1) == "table" then
+                    text = arg1.text or arg1.title or "Button"
+                    callback = arg1.callback or function() end
+                else
+                    text = arg1
+                    callback = arg2 or function() end
+                end
+                local Elem = { type = "Button", text = text, callback = callback }
+                table.insert(self.elements, Elem)
+                return Elem
+            end
+            function Sector:AddToggle(arg1, arg2, arg3)
+                local text, default, callback
+                if type(arg1) == "table" then
+                    text = arg1.text or arg1.title or "Toggle"
+                    default = arg1.default or arg1.value or false
+                    callback = arg1.callback or function() end
+                else
+                    text = arg1
+                    default = arg2 or false
+                    callback = arg3 or function() end
+                end
+                local Elem = { type = "Toggle", text = text, value = default, callback = callback, keybind = nil, colorpicker = nil, mode = "Toggle", flag = nil }
+                function Elem:AddFlag(flag_name)
+                    self.flag = flag_name
+                    Library.flags[flag_name] = self.value
+                    Library.elements[flag_name] = self
+                    return self
+                end
+                function Elem:AddKeybind(arg1, arg2, arg3, arg4)
+                    local key, mode, change_type, callback
+                    if type(arg1) == "table" then
+                        key = arg1.key or nil
+                        mode = arg1.mode or "Toggle" 
+                        change_type = arg1.type or arg1.method or "ToggleElement" 
+                        callback = arg1.callback or function() end
+                    else
+                        key = arg1 or nil
+                        mode = arg2 or "Toggle"
+                        change_type = arg3 or "ToggleElement"
+                        callback = arg4 or function() end
+                    end
+                    self.mode = mode
+                    self.keybind = { key = key, binding = false, type = change_type, active = false, callback = callback }
+                    return self
+                end
+                function Elem:AddColorPicker(default_col, callback_col)
+                    local col = default_col or color(1,1,1,1)
+                    local r, g, b, a = 1, 1, 1, 1
+                    if type(col.unpack) == "function" then
+                        local unpacked = col:unpack()
+                        if type(unpacked) == "table" then
+                            r, g, b, a = unpacked[1], unpacked[2], unpacked[3], unpacked[4]
+                        else
+                            r, g, b, a = col:unpack()
+                        end
+                    end
+                    r = r or 1; g = g or 1; b = b or 1; a = a or 1
+                    local h, s, v = RGBToHSV(r, g, b)
+                    self.colorpicker = { color = col, h = h, s = s, v = v, a = a, callback = callback_col or function() end }
+                    return self
+                end
+                table.insert(self.elements, Elem)
+                return Elem
+            end
+            function Sector:AddSlider(arg1, arg2, arg3, arg4, arg5, arg6)
+                local text, min, max, default, callback, interval
+                if type(arg1) == "table" then
+                    text = arg1.text or arg1.title or "Slider"
+                    min = arg1.min or 0
+                    max = arg1.max or 100
+                    default = arg1.default or arg1.value or min
+                    callback = arg1.callback or function() end
+                    interval = arg1.interval or 1
+                else
+                    text = arg1
+                    min = arg2 or 0
+                    max = arg3 or 100
+                    default = arg4 or min
+                    callback = arg5 or function() end
+                    interval = arg6 or 1
+                end
+                if interval == 0 then interval = 0.1 end
+                local Elem = { type = "Slider", text = text, min = min, max = max, value = default, callback = callback, interval = interval, flag = nil }
+                function Elem:AddFlag(flag_name)
+                    self.flag = flag_name
+                    Library.flags[flag_name] = self.value
+                    Library.elements[flag_name] = self
+                    return self
+                end
+                table.insert(self.elements, Elem)
+                return Elem
+            end
+            function Sector:AddDropdown(arg1, arg2, arg3, arg4, arg5)
+                local text, options, default, multi, callback
+                if type(arg1) == "table" then
+                    text = arg1.text or arg1.title or "Dropdown"
+                    options = arg1.options or {}
+                    default = arg1.default
+                    multi = arg1.multi or false
+                    callback = arg1.callback or function() end
+                else
+                    text = arg1
+                    options = arg2 or {}
+                    default = arg3
+                    multi = arg4 or false
+                    callback = arg5 or function() end
+                end
+                local value
+                if multi then
+                    value = {}
+                    local default_list = type(default) == "table" and default or {}
+                    for _, opt in ipairs(options) do
+                        value[opt] = false
+                        for _, d in ipairs(default_list) do
+                            if d == opt then value[opt] = true break end
+                        end
+                    end
+                else
+                    value = default or options[1] or ""
+                end
+                local Elem = { type = "Dropdown", text = text, options = options, value = value, multi = multi, callback = callback, flag = nil }
+                function Elem:AddFlag(flag_name)
+                    self.flag = flag_name
+                    Library.flags[flag_name] = self.value
+                    Library.elements[flag_name] = self
+                    return self
+                end
+                table.insert(self.elements, Elem)
+                return Elem
+            end
+            function Sector:AddList(arg1, arg2, arg3, arg4)
+                local text, options, multi, callback
+                if type(arg1) == "table" then
+                    text = arg1.text or arg1.title or "List"
+                    options = arg1.options or {}
+                    multi = arg1.multi or false
+                    callback = arg1.callback or function() end
+                else
+                    text = arg1
+                    options = arg2 or {}
+                    multi = arg3 or false
+                    callback = arg4 or function() end
+                end
+                local value
+                if multi then value = {} else value = "" end
+                local Elem = { type = "List", text = text, options = options, value = value, multi = multi, callback = callback, scroll = 0, max_view = 5, flag = nil }
+                function Elem:AddValue(v) table.insert(self.options, v) end
+                function Elem:RemoveValue(v) for i, val in ipairs(self.options) do if val == v then table.remove(self.options, i) break end end end
+                function Elem:SetValues(new_tbl) self.options = new_tbl end
+                function Elem:AddFlag(flag_name) self.flag = flag_name; Library.flags[flag_name] = self.value; Library.elements[flag_name] = self; return self end
+                table.insert(self.elements, Elem)
+                return Elem
+            end
+            function Sector:AddTextbox(arg1, arg2, arg3)
+                local text, default, callback
+                if type(arg1) == "table" then
+                    text = arg1.text or arg1.title or "Textbox"
+                    default = arg1.default or arg1.value or ""
+                    callback = arg1.callback or function() end
+                else
+                    text = arg1
+                    default = arg2 or ""
+                    callback = arg3 or function() end
+                end
+                local Elem = { type = "Textbox", text = text, value = default, callback = callback, flag = nil }
+                function Elem:AddFlag(flag_name)
+                    self.flag = flag_name
+                    Library.flags[flag_name] = self.value
+                    Library.elements[flag_name] = self
+                    return self
+                end
+                table.insert(self.elements, Elem)
+                return Elem
+            end
+            table.insert(Tab.sectors, Sector)
+            return Sector
+        end
+        table.insert(Window.tabs, Tab)
+        return Tab
+    end
+    local function DrawWindow()
+        if not Window.visible then return end
+        local m = input_service.get_mouse_position()
+        local left_click = input_service.key_down(1)
+        local right_click_down = input_service.key_down(2)
+        local right_clicked = false
+        if right_click_down and not Window.right_mouse_down_prev then
+            right_clicked = true
+        end
+        Window.right_mouse_down_prev = right_click_down
+        local header_h = 25 
+        local tab_h = 22 
+        local clicked = false
+        if left_click and not Window.mouse_down_prev then
+            clicked = true
+        end
+        Window.mouse_down_prev = left_click
+        local CHAR_MAP_NORMAL = {
+            [0x30]="0",[0x31]="1",[0x32]="2",[0x33]="3",[0x34]="4",[0x35]="5",[0x36]="6",[0x37]="7",[0x38]="8",[0x39]="9",[0x41]="a",[0x42]="b",[0x43]="c",[0x44]="d",[0x45]="e",[0x46]="f",[0x47]="g",[0x48]="h",[0x49]="i",[0x4A]="j",[0x4B]="k",[0x4C]="l",[0x4D]="m",[0x4E]="n",[0x4F]="o",[0x50]="p",[0x51]="q",[0x52]="r",[0x53]="s",[0x54]="t",[0x55]="u",[0x56]="v",[0x57]="w",[0x58]="x",[0x59]="y",[0x5A]="z",[0x60]="0",[0x61]="1",[0x62]="2",[0x63]="3",[0x64]="4",[0x65]="5",[0x66]="6",[0x67]="7",[0x68]="8",[0x69]="9",[0xBA]=";",[0xBB]="=",[0xBC]=",",[0xBD]="-",[0xBE]=".",[0xBF]="/",[0xC0]="`",[0xDB]="[",[0xDC]="\\",[0xDD]="]",[0xDE]="'",[0x20]=" "
+        }
+        local CHAR_MAP_SHIFT = {
+            [0x30]=")",[0x31]="!",[0x32]="@",[0x33]="#",[0x34]="$",[0x35]="%",[0x36]="^",[0x37]="&",[0x38]="*",[0x39]="(",[0x41]="A",[0x42]="B",[0x43]="C",[0x44]="D",[0x45]="E",[0x46]="F",[0x47]="G",[0x48]="H",[0x49]="I",[0x4A]="J",[0x4B]="K",[0x4C]="L",[0x4D]="M",[0x4E]="N",[0x4F]="O",[0x50]="P",[0x51]="Q",[0x52]="R",[0x53]="S",[0x54]="T",[0x55]="U",[0x56]="V",[0x57]="W",[0x58]="X",[0x59]="Y",[0x5A]="Z",[0xBA]=":",[0xBB]="+",[0xBC]="<",[0xBD]="_",[0xBE]=">",[0xBF]="?",[0xC0]="~",[0xDB]="{",[0xDC]="|",[0xDD]="}",[0xDE]='"'
+        }
+        if Window.active_textbox then
+            local tb = Window.active_textbox
+            if clicked then
+            end
+            if input_service.is_key_pressed(13) or input_service.is_key_pressed(27) then 
+                Window.active_textbox = nil
+            elseif input_service.is_key_pressed(8) then 
+                tb.value = string.sub(tb.value, 1, -2)
+                if tb.flag then Library.flags[tb.flag] = tb.value end
+                tb.callback(tb.value)
+            else
+                local map = input_service.key_down(16) and CHAR_MAP_SHIFT or CHAR_MAP_NORMAL
+                for code, char in pairs(map) do
+                    if input_service.is_key_pressed(code) then
+                        tb.value = tb.value .. char
+                        if tb.flag then Library.flags[tb.flag] = tb.value end
+                        tb.callback(tb.value)
+                    end
+                end
+            end
+        end
+        if Window.drag.dragging then
+            Window.x = m.x - Window.drag.off_x
+            Window.y = m.y - Window.drag.off_y
+            if not left_click then Window.drag.dragging = false end
+        else
+            if IsMouseInRect(Window.x, Window.y, Window.w, header_h) and left_click then
+                Window.drag.dragging = true
+                Window.drag.off_x = m.x - Window.x
+                Window.drag.off_y = m.y - Window.y
+            end
+        end
+        if not left_click then
+            Window.active_slider = nil
+            Window.active_scrollbar = nil
+        end
+        if Window.context_menu.open and (clicked or right_clicked) then
+            local ctx = Window.context_menu
+            local ctx_w, ctx_h = 80, #ctx.options * 20 + 4
+            if not IsMouseInRect(ctx.x, ctx.y, ctx_w, ctx_h) then
+                Window.context_menu.open = false
+            end
+        end
+        if Window.color_picker_window.open and (clicked or right_clicked) then
+            local cp = Window.color_picker_window
+            if not IsMouseInRect(cp.x, cp.y, 200, 180) then
+                Window.color_picker_window.open = false
+            end
+        end
+        if Window.active_dropdown and (clicked or right_clicked) then
+            local dd = Window.active_dropdown
+            local list_h = math.min(#dd.element.options, 8) * 20 + 4
+            if not IsMouseInRect(dd.x, dd.y, dd.w, list_h) then
+                Window.active_dropdown = nil
+            end
+        end
+        if clicked and Window.active_textbox then
+             local tb = Window.active_textbox
+        end
+        render_service.add_rect_filled(vector2(Window.x, Window.y), vector2(Window.x + Window.w, Window.y + Window.h), colors.bg, 0)
+        DrawDoubleFrame(Window.x, Window.y, Window.w, Window.h)
+        local title_size = render_service.get_text_size(Window.name)
+        local title_x = Window.x + (Window.w / 2) - (title_size.x / 2)
+        local title_y = Window.y + 4
+        render_service.add_text(vector2(title_x, title_y), Window.name, colors.text, 14, true)
+        DrawGradientLine(Window.x + 2, title_y + 16, Window.w - 4, colors.accent)
+        local tab_count = #Window.tabs
+        if tab_count > 0 then
+            local btn_w = (Window.w - 4) / tab_count
+            local start_y = Window.y + Window.h - tab_h - 2
+            local start_x = Window.x + 2
+            DrawGradientLine(Window.x + 2, start_y - 1, Window.w - 4, colors.accent)
+            for i, tab in ipairs(Window.tabs) do
+                local btn_x = start_x + (btn_w * (i - 1))
+                local hovered = IsMouseInRect(btn_x, start_y, btn_w, tab_h)
+                local is_active = (Window.active_tab_index == i)
+                local bg_col = is_active and colors.tab_active or colors.tab_inactive
+                render_service.add_rect_filled(vector2(btn_x, start_y), vector2(btn_x + btn_w, start_y + tab_h), bg_col, 0)
+                if i > 1 then
+                    render_service.add_line(vector2(btn_x, start_y + 5), vector2(btn_x, start_y + tab_h - 5), colors.border_frame, 1)
+                end
+                local t_size = render_service.get_text_size(tab.name)
+                local t_col = is_active and colors.text or colors.tab_text_inactive
+                render_service.add_text(vector2(btn_x + (btn_w / 2) - (t_size.x / 2), start_y + 4), tab.name, t_col, 14, true)
+                if hovered and clicked then
+                    Window.active_tab_index = i
+                end
+            end
+        end
+        local current_tab = Window.tabs[Window.active_tab_index]
+        if current_tab then
+            local start_y = Window.y + header_h + 10
+            local col_width = (Window.w / 2) - 15
+            local left_x = Window.x + 10
+            local right_x = Window.x + (Window.w / 2) + 5
+            local cursors = { left = start_y, right = start_y }
+            for _, sector in ipairs(current_tab.sectors) do
+                local sec_x = (sector.side == "left" or sector.side == "Left") and left_x or right_x
+                local sec_y = cursors[sector.side] or cursors["left"]
+                local sec_w = col_width
+                local content_h = 0
+                for _, e in ipairs(sector.elements) do
+                    local elem_h = 25
+                    if e.type == "Slider" then elem_h = 35 end
+                    if e.type == "Dropdown" then elem_h = 45 end
+                    if e.type == "List" then elem_h = (e.max_view * 20) + 25 end
+                    if e.type == "Textbox" then elem_h = 55 end
+                    if e.type == "Toggle" and e.colorpicker and e.colorpicker.open then
+                        elem_h = elem_h + 160
+                    end
+                    content_h = content_h + elem_h
+                end
+                local sec_h = content_h + 22
+                render_service.add_rect(vector2(sec_x - 1, sec_y - 1), vector2(sec_x + sec_w + 1, sec_y + sec_h + 1), colors.sector_border_1, 0, 1)
+                render_service.add_rect(vector2(sec_x, sec_y), vector2(sec_x + sec_w, sec_y + sec_h), colors.sector_border_2, 0, 1)
+                render_service.add_rect_filled(vector2(sec_x + 1, sec_y + 1), vector2(sec_x + sec_w - 1, sec_y + sec_h - 1), colors.sector_bg, 0)
+                render_service.add_rect_filled(vector2(sec_x + 1, sec_y + 1), vector2(sec_x + sec_w - 1, sec_y + 20), colors.sector_header, 0)
+                render_service.add_line(vector2(sec_x, sec_y + 20), vector2(sec_x + sec_w, sec_y + 20), colors.sector_border_2, 1)
+                local st_size = render_service.get_text_size(sector.name)
+                render_service.add_text(vector2(sec_x + (sec_w/2) - (st_size.x/2), sec_y + 3), sector.name, colors.text, 14, true)
+                local elem_y = sec_y + 22 
+                for _, elem in ipairs(sector.elements) do
+                    local x = sec_x + 10
+                    local w = sec_w - 20
+                    if elem.type == "Button" then
+                        local h = 20
+                        local btn_s = 14
+                        local btn_x = x + btn_s + 5
+                        local btn_w = w - (btn_s * 2) - 10
+                        local hovered = IsMouseInRect(btn_x, elem_y, btn_w, h)
+                        if Window.active_slider or Window.active_scrollbar then hovered = false end
+                        local col = hovered and colors.hover or colors.element_bg
+                        render_service.add_rect_filled(vector2(btn_x, elem_y), vector2(btn_x + btn_w, elem_y + h), col, 0)
+                        render_service.add_rect(vector2(btn_x, elem_y), vector2(btn_x + btn_w, elem_y + h), colors.border_black, 0, 1)
+                        local t_size = render_service.get_text_size(elem.text)
+                        render_service.add_text(vector2(btn_x + btn_w/2 - t_size.x/2, elem_y + 3), elem.text, colors.text, 14, true)
+                        if hovered and clicked then elem.callback() end
+                        elem_y = elem_y + 25 
+                    elseif elem.type == "Toggle" then
+                        local h = 20
+                        local hovered = IsMouseInRect(x, elem_y, w, h)
+                        if Window.active_slider or Window.active_scrollbar then hovered = false end
+                        local box_s = 10 
+                        local box_x = x 
+                        local box_y = elem_y + 5
+                        render_service.add_rect_filled(vector2(box_x, box_y), vector2(box_x + box_s, box_y + box_s), colors.item_bg, 0)
+                        render_service.add_rect(vector2(box_x, box_y), vector2(box_x + box_s, box_y + box_s), colors.border_black, 0, 1)
+                        local is_active = elem.value
+                        local is_separate = elem.keybind and elem.keybind.type == "Separate"
+                        if not is_separate then
+                            if elem.mode == "Always" then is_active = true
+                            elseif elem.mode == "Off" then is_active = false end
+                        end
+                        if is_active then
+                            render_service.add_rect_filled(vector2(box_x + 2, box_y + 2), vector2(box_x + box_s - 2, box_y + box_s - 2), colors.accent, 0)
+                        end
+                        render_service.add_text(vector2(box_x + box_s + 10, elem_y + 3), elem.text, colors.text, 14, true)
+                        if hovered and right_clicked and not Window.context_menu.open then
+                            Window.context_menu.open = true
+                            Window.context_menu.x = m.x
+                            Window.context_menu.y = m.y
+                            Window.context_menu.options = {"Toggle", "Hold", "Always", "Off"}
+                            Window.context_menu.element = elem
+                        end
+                        local click_toggle = hovered and clicked and not Window.context_menu.open
+                        local cursor_x = x + w
+                        if elem.keybind then
+                            local kb_text = elem.keybind.binding and "[...]" or (elem.keybind.key and ("[" .. GetKeyName(elem.keybind.key) .. "]") or "[None]")
+                            local kb_size = render_service.get_text_size(kb_text)
+                            local kb_x = cursor_x - kb_size.x
+                            local kb_hover = IsMouseInRect(kb_x, elem_y, kb_size.x, h)
+                            if Window.active_slider or Window.active_scrollbar then kb_hover = false end
+                            render_service.add_text(vector2(kb_x, elem_y + 3), kb_text, elem.keybind.binding and colors.accent or colors.text, 14, true)
+                            if kb_hover and clicked then
+                                elem.keybind.binding = not elem.keybind.binding
+                                click_toggle = false 
+                            end
+                            if elem.keybind.binding then
+                                for i = 1, 255 do
+                                    if i ~= 1 and input_service.is_key_pressed(i) then
+                                        if i == 27 then elem.keybind.key = nil else elem.keybind.key = i end
+                                        elem.keybind.binding = false
+                                    end
+                                end
+                            end
+                            cursor_x = cursor_x - kb_size.x - 5
+                        end
+                        if elem.colorpicker then
+                            local cp_size = 14
+                            local cp_x = cursor_x - cp_size
+                            local cp_y = elem_y + 3
+                            local cp_hover = IsMouseInRect(cp_x, cp_y, cp_size, cp_size)
+                            if Window.active_slider or Window.active_scrollbar then cp_hover = false end
+                            local check_s = 4
+                            for cx = 0, cp_size, check_s do
+                                for cy = 0, cp_size, check_s do
+                                    local is_white = (math.floor(cx/check_s) + math.floor(cy/check_s)) % 2 == 0
+                                    local c_col = is_white and color(0.4,0.4,0.4,1) or color(0.2,0.2,0.2,1)
+                                    local box_max_x = math.min(cp_x + cx + check_s, cp_x + cp_size)
+                                    local box_max_y = math.min(cp_y + cy + check_s, cp_y + cp_size)
+                                    if box_max_x > cp_x + cx and box_max_y > cp_y + cy then
+                                        render_service.add_rect_filled(vector2(cp_x + cx, cp_y + cy), vector2(box_max_x, box_max_y), c_col, 0)
+                                    end
+                                end
+                            end
+                            render_service.add_rect_filled(vector2(cp_x, cp_y), vector2(cp_x + cp_size, cp_y + cp_size), elem.colorpicker.color, 0)
+                            render_service.add_rect(vector2(cp_x, cp_y), vector2(cp_x + cp_size, cp_y + cp_size), colors.border_black, 0, 1)
+                            if cp_hover and clicked and not Window.color_picker_window.open then
+                                Window.color_picker_window.open = true
+                                Window.color_picker_window.element = elem
+                                Window.color_picker_window.x = cp_x - 180 
+                                Window.color_picker_window.y = cp_y + 20
+                                click_toggle = false
+                            end
+                            cursor_x = cursor_x - cp_size - 5
+                        end
+                        local can_click = (elem.mode ~= "Always" and elem.mode ~= "Off") or is_separate
+                        if click_toggle and can_click then
+                            elem.value = not elem.value
+                            if elem.flag then Library.flags[elem.flag] = elem.value end
+                            elem.callback(elem.value)
+                        end
+                        if not Window.binding_mode then
+                            local key = elem.keybind and elem.keybind.key
+                            if is_separate then
+                                if elem.keybind then
+                                    local new_active = elem.keybind.active
+                                    if elem.mode == "Hold" and key then
+                                        new_active = input_service.key_down(key)
+                                    elseif elem.mode == "Toggle" and key and input_service.is_key_pressed(key) then
+                                        new_active = not new_active
+                                    elseif elem.mode == "Always" then
+                                        new_active = true
+                                    elseif elem.mode == "Off" then
+                                        new_active = false
+                                    end
+                                    if elem.keybind.active ~= new_active then
+                                        elem.keybind.active = new_active
+                                        if elem.keybind.callback then elem.keybind.callback(new_active) end
+                                    end
+                                end
+                            else
+                                local new_val = elem.value
+                                if elem.mode == "Hold" and key then
+                                    new_val = input_service.key_down(key)
+                                elseif elem.mode == "Toggle" and key and input_service.is_key_pressed(key) then
+                                    new_val = not new_val
+                                elseif elem.mode == "Always" then
+                                    new_val = true
+                                elseif elem.mode == "Off" then
+                                    new_val = false
+                                end
+                                if elem.value ~= new_val then
+                                    elem.value = new_val
+                                    if elem.flag then Library.flags[elem.flag] = elem.value end
+                                    elem.callback(new_val)
+                                end
+                            end
+                        end
+                        elem_y = elem_y + 25 
+                    elseif elem.type == "Slider" then
+                        local slider_h = 10 
+                        local total_h = 35 
+                        local bar_y = elem_y + 18 
+                        local btn_s = 14
+                        local bar_x = x + btn_s + 5
+                        local bar_w = w - (btn_s * 2) - 10
+                        local minus_hover = IsMouseInRect(x, bar_y - 2, btn_s, btn_s + 4)
+                        local plus_hover = IsMouseInRect(x + w - btn_s, bar_y - 2, btn_s, btn_s + 4)
+                        local bar_hover = IsMouseInRect(bar_x, bar_y, bar_w, slider_h)
+                        if Window.active_slider or Window.active_scrollbar then 
+                            minus_hover = false 
+                            plus_hover = false 
+                        end
+                        render_service.add_text(vector2(bar_x, elem_y), elem.text, colors.text, 14, true)
+                        local val_str
+                        if elem.interval % 1 == 0 then
+                            val_str = tostring(math.floor(elem.value))
+                        else
+                            local precision = 0
+                            if elem.interval < 1 then precision = 1 end
+                            if elem.interval < 0.1 then precision = 2 end
+                            val_str = string.format("%." .. precision .. "f", elem.value)
+                        end
+                        local v_size = render_service.get_text_size(val_str)
+                        render_service.add_text(vector2(bar_x + bar_w - v_size.x, elem_y), val_str, colors.text, 14, true)
+                        render_service.add_text(vector2(x + 4, bar_y - 2), "-", colors.text, 14, true)
+                        render_service.add_text(vector2(x + w - btn_s + 3, bar_y - 2), "+", colors.text, 14, true)
+                        render_service.add_rect_filled(vector2(bar_x, bar_y), vector2(bar_x + bar_w, bar_y + slider_h), colors.item_bg, 0)
+                        render_service.add_rect(vector2(bar_x, bar_y), vector2(bar_x + bar_w, bar_y + slider_h), colors.border_black, 0, 1)
+                        local pct = (elem.value - elem.min) / (elem.max - elem.min)
+                        if pct > 0 then
+                            render_service.add_rect_filled(vector2(bar_x + 1, bar_y + 1), vector2(bar_x + (bar_w - 2) * pct, bar_y + slider_h - 1), colors.accent, 0)
+                        end
+                        if clicked then
+                            if minus_hover then
+                                elem.value = math.max(elem.min, elem.value - elem.interval)
+                                elem.value = math.floor(elem.value / elem.interval + 0.5) * elem.interval
+                                if elem.flag then Library.flags[elem.flag] = elem.value end
+                                elem.callback(elem.value)
+                            elseif plus_hover then
+                                elem.value = math.min(elem.max, elem.value + elem.interval)
+                                elem.value = math.floor(elem.value / elem.interval + 0.5) * elem.interval
+                                if elem.flag then Library.flags[elem.flag] = elem.value end
+                                elem.callback(elem.value)
+                            end
+                        end
+                        if bar_hover and clicked and not Window.active_slider then
+                             Window.active_slider = elem
+                        end
+                        if Window.active_slider == elem then
+                            if left_click then
+                                local percent = (m.x - bar_x) / bar_w
+                                local new_val = elem.min + percent * (elem.max - elem.min)
+                                new_val = math.floor(new_val / elem.interval + 0.5) * elem.interval
+                                if new_val < elem.min then new_val = elem.min end
+                                if new_val > elem.max then new_val = elem.max end
+                                elem.value = new_val
+                                if elem.flag then Library.flags[elem.flag] = elem.value end
+                                elem.callback(elem.value)
+                            end
+                        end
+                        elem_y = elem_y + total_h
+                    elseif elem.type == "Dropdown" then
+                        local h = 25
+                        local total_h = 45
+                        local btn_s = 14
+                        local drop_x = x + btn_s + 5
+                        local drop_w = w - (btn_s * 2) - 10
+                        render_service.add_text(vector2(drop_x, elem_y), elem.text, colors.text, 14, true)
+                        local box_y = elem_y + 18
+                        local hovered = IsMouseInRect(drop_x, box_y, drop_w, h)
+                        if Window.active_slider or Window.active_scrollbar then hovered = false end
+                        render_service.add_rect_filled(vector2(drop_x, box_y), vector2(drop_x + drop_w, box_y + h), colors.element_bg, 0)
+                        render_service.add_rect(vector2(drop_x, box_y), vector2(drop_x + drop_w, box_y + h), colors.border_black, 0, 1)
+                        local display_text = "None"
+                        if elem.multi then
+                            local selected = {}
+                            for k, v in pairs(elem.value) do
+                                if v then table.insert(selected, k) end
+                            end
+                            if #selected > 0 then display_text = table.concat(selected, ", ") end
+                        else
+                            display_text = elem.value
+                        end
+                        render_service.add_text(vector2(drop_x + 5, box_y + 5), display_text, colors.text, 14, true)
+                        local is_open = (Window.active_dropdown and Window.active_dropdown.element == elem)
+                        local arrow = is_open and "^" or "v"
+                        render_service.add_text(vector2(drop_x + drop_w - 15, box_y + 5), arrow, colors.text, 12, true)
+                        if hovered and clicked then
+                            if Window.active_dropdown and Window.active_dropdown.element == elem then
+                                Window.active_dropdown = nil
+                            else
+                                Window.active_dropdown = {
+                                    element = elem,
+                                    x = drop_x,
+                                    y = box_y + h,
+                                    w = drop_w
+                                }
+                            end
+                        end
+                        if elem.flag then Library.flags[elem.flag] = elem.value end
+                        elem_y = elem_y + total_h
+                    elseif elem.type == "List" then
+                        local h = 20
+                        local list_h = elem.max_view * h
+                        local total_h = list_h + 25 
+                        local btn_s = 14
+                        local box_x = x + btn_s + 5
+                        local box_w = w - (btn_s * 2) - 10
+                        local box_y = elem_y + 20
+                        local has_scrollbar = #elem.options > elem.max_view
+                        local sb_w = 6
+                        local sb_x = box_x + box_w - sb_w - 2
+                        local sb_h = list_h - 4
+                        local sb_y = box_y + 2
+                        if has_scrollbar then
+                            local sb_hover = IsMouseInRect(sb_x - 5, sb_y, sb_w + 10, sb_h)
+                            if sb_hover and clicked and not Window.active_scrollbar then
+                                Window.active_scrollbar = elem
+                            end
+                        end
+                        if Window.active_scrollbar == elem then
+                            local max_scroll = #elem.options - elem.max_view
+                            if left_click then
+                                local ratio = (m.y - sb_y) / sb_h
+                                elem.scroll = math.max(0, math.min(max_scroll, ratio * max_scroll))
+                            end
+                        end
+                        render_service.add_text(vector2(box_x, elem_y), elem.text, colors.text, 14, true)
+                        render_service.add_rect_filled(vector2(box_x, box_y), vector2(box_x + box_w, box_y + list_h), colors.element_bg, 0)
+                        render_service.add_rect(vector2(box_x, box_y), vector2(box_x + box_w, box_y + list_h), colors.border_black, 0, 1)
+                        local start_idx = math.floor(elem.scroll) + 1
+                        local end_idx = math.min(start_idx + elem.max_view - 1, #elem.options)
+                        for i = start_idx, end_idx do
+                            local item_idx = i
+                            local item_name = elem.options[i]
+                            local item_y = box_y + ((i - start_idx) * h)
+                            local is_selected = false
+                            if elem.multi then is_selected = elem.value[item_name]
+                            else is_selected = (elem.value == item_name) end
+                            local item_hover = IsMouseInRect(box_x, item_y, box_w, h)
+                            if Window.active_slider or Window.active_scrollbar then item_hover = false end
+                            if has_scrollbar and IsMouseInRect(sb_x - 5, sb_y, sb_w + 10, sb_h) then
+                                item_hover = false
+                            end
+                            if item_hover then
+                                render_service.add_rect_filled(vector2(box_x + 1, item_y), vector2(box_x + box_w - 1, item_y + h), colors.hover, 0)
+                            end
+                            local t_col = is_selected and colors.accent or colors.text
+                            render_service.add_text(vector2(box_x + 5, item_y + 3), item_name, t_col, 14, true)
+                            if item_hover and clicked then
+                                if elem.multi then
+                                    elem.value[item_name] = not elem.value[item_name]
+                                else
+                                    elem.value = item_name
+                                end
+                                if elem.flag then Library.flags[elem.flag] = elem.value end
+                                elem.callback(elem.value)
+                            end
+                        end
+                        if has_scrollbar then
+                            local max_scroll = #elem.options - elem.max_view
+                            local handle_h = math.max(20, sb_h * (elem.max_view / #elem.options))
+                            local handle_y = sb_y + (elem.scroll / max_scroll) * (sb_h - handle_h)
+                            render_service.add_rect_filled(vector2(sb_x, sb_y), vector2(sb_x + sb_w, sb_y + sb_h), color(0.1,0.1,0.1,1), 0)
+                            render_service.add_rect_filled(vector2(sb_x, handle_y), vector2(sb_x + sb_w, handle_y + handle_h), colors.accent, 0)
+                        end
+                        elem_y = elem_y + total_h + 5
+                    elseif elem.type == "Textbox" then
+                        local h = 25
+                        local total_h = 45
+                        local btn_s = 14
+                        local box_x = x + btn_s + 5
+                        local box_w = w - (btn_s * 2) - 10
+                        local box_y = elem_y + 18
+                        render_service.add_text(vector2(box_x, elem_y), elem.text, colors.text, 14, true)
+                        local hovered = IsMouseInRect(box_x, box_y, box_w, h)
+                        if Window.active_slider or Window.active_scrollbar then hovered = false end
+                        local is_focused = (Window.active_textbox == elem)
+                        render_service.add_rect_filled(vector2(box_x, box_y), vector2(box_x + box_w, box_y + h), colors.element_bg, 0)
+                        render_service.add_rect(vector2(box_x, box_y), vector2(box_x + box_w, box_y + h), is_focused and colors.accent or colors.border_black, 0, 1)
+                        local display_text = elem.value
+                        if is_focused and (get_tickcount() % 1000 > 500) then
+                            display_text = display_text .. "|"
+                        end
+                        render_service.add_text(vector2(box_x + 5, box_y + 5), display_text, colors.text, 14, true)
+                        if clicked then
+                            if hovered then
+                                Window.active_textbox = elem
+                            else
+                                if is_focused then Window.active_textbox = nil end
+                            end
+                        end
+                        elem_y = elem_y + total_h
+                    end
+                end
+                if sector.side == "left" or sector.side == "Left" then
+                    cursors.left = cursors.left + sec_h + 10
+                else
+                    cursors.right = cursors.right + sec_h + 10
+                end
+            end
+        end
+        if Window.context_menu.open then
+            local ctx = Window.context_menu
+            local ctx_w = 80
+            local opt_h = 20
+            local ctx_h = #ctx.options * opt_h + 4
+            render_service.add_rect_filled(vector2(ctx.x, ctx.y), vector2(ctx.x + ctx_w, ctx.y + ctx_h), colors.ctx_bg, 0)
+            render_service.add_rect(vector2(ctx.x, ctx.y), vector2(ctx.x + ctx_w, ctx.y + ctx_h), colors.border_black, 0, 1)
+            local opt_y = ctx.y + 2
+            for _, opt in ipairs(ctx.options) do
+                local opt_hover = IsMouseInRect(ctx.x + 2, opt_y, ctx_w - 4, opt_h)
+                if opt_hover then
+                    render_service.add_rect_filled(vector2(ctx.x + 2, opt_y), vector2(ctx.x + ctx_w - 2, opt_y + opt_h), colors.ctx_hover, 0)
+                end
+                local txt_col = colors.text
+                if ctx.element and ctx.element.mode == opt then
+                    txt_col = colors.ctx_text_selected
+                end
+                render_service.add_text(vector2(ctx.x + 5, opt_y + 3), opt, txt_col, 14, true)
+                if opt_hover and clicked then
+                    if ctx.element then
+                        ctx.element.mode = opt
+                        if opt == "Always" then
+                            ctx.element.value = true
+                            if ctx.element.flag then Library.flags[ctx.element.flag] = true end
+                            ctx.element.callback(true)
+                        elseif opt == "Off" then
+                            ctx.element.value = false
+                            if ctx.element.flag then Library.flags[ctx.element.flag] = false end
+                            ctx.element.callback(false)
+                        end
+                    end
+                    Window.context_menu.open = false
+                end
+                opt_y = opt_y + opt_h
+            end
+        end
+        if Window.color_picker_window.open and Window.color_picker_window.element then
+            local cp_data = Window.color_picker_window
+            local elem = cp_data.element
+            local cp = elem.colorpicker
+            local x, y = cp_data.x, cp_data.y
+            local w = 210
+            local picker_h = 190
+            render_service.add_rect_filled(vector2(x, y), vector2(x + w, y + picker_h), colors.bg, 0)
+            DrawDoubleFrame(x, y, w, picker_h)
+            local pad = 10
+            local hue_w = 25
+            local sv_size = w - pad*2 - hue_w - 5 
+            local sv_h = 140 
+            local sv_x = x + pad
+            local sv_y = y + pad
+            local hue_x = sv_x + sv_size + 5
+            local hue_y = sv_y
+            local hue_h = sv_h
+            local alpha_x = sv_x
+            local alpha_y = sv_y + sv_h + 5
+            local alpha_w = sv_size + 5 + hue_w
+            local alpha_h = 20
+            local hue_base_r, hue_base_g, hue_base_b = HSVToRGB(cp.h, 1, 1)
+            local step = 5
+            for i = 0, sv_size, step do
+                for j = 0, sv_h, step do
+                    local s_val = i / sv_size
+                    local v_val = 1 - (j / sv_h)
+                    local r, g, b = HSVToRGB(cp.h, s_val, v_val)
+                    render_service.add_rect_filled(vector2(sv_x + i, sv_y + j), vector2(sv_x + i + step, sv_y + j + step), color(r, g, b, 1), 0)
+                end
+            end
+            render_service.add_rect(vector2(sv_x, sv_y), vector2(sv_x + sv_size, sv_y + sv_h), colors.border_black, 0, 1)
+            if left_click and IsMouseInRect(sv_x, sv_y, sv_size, sv_h) then
+                cp.s = math.max(0, math.min(1, (m.x - sv_x) / sv_size))
+                cp.v = math.max(0, math.min(1, 1 - ((m.y - sv_y) / sv_h)))
+            end
+            local cur_x = sv_x + (cp.s * sv_size)
+            local cur_y = sv_y + ((1 - cp.v) * sv_h)
+            render_service.add_line(vector2(cur_x - 4, cur_y), vector2(cur_x + 4, cur_y), color(1,1,1,1), 1)
+            render_service.add_line(vector2(cur_x, cur_y - 4), vector2(cur_x, cur_y + 4), color(1,1,1,1), 1)
+            local hue_step = 2
+            for i = 0, hue_h, hue_step do
+                local h_val = i / hue_h
+                local r, g, b = HSVToRGB(h_val, 1, 1)
+                render_service.add_rect_filled(vector2(hue_x, hue_y + i), vector2(hue_x + hue_w, hue_y + i + hue_step), color(r, g, b, 1), 0)
+            end
+            render_service.add_line(vector2(hue_x, hue_y), vector2(hue_x + hue_w, hue_y), colors.border_black, 1)
+            render_service.add_line(vector2(hue_x, hue_y), vector2(hue_x, hue_y + hue_h), colors.border_black, 1)
+            render_service.add_line(vector2(hue_x, hue_y + hue_h), vector2(hue_x + hue_w, hue_y + hue_h), colors.border_black, 1)
+            if left_click and IsMouseInRect(hue_x, hue_y, hue_w, hue_h) then
+                cp.h = math.max(0, math.min(1, (m.y - hue_y) / hue_h))
+            end
+            local h_cur_y = hue_y + (cp.h * hue_h)
+            render_service.add_rect(vector2(hue_x - 1, h_cur_y - 2), vector2(hue_x + hue_w + 1, h_cur_y + 2), color(1,1,1,1), 0, 1)
+            local check_size = 5
+            for cx = 0, alpha_w, check_size do
+                for cy = 0, alpha_h, check_size do
+                      local is_white = (math.floor(cx/check_size) + math.floor(cy/check_size)) % 2 == 0
+                      local c_col = is_white and color(0.4,0.4,0.4,1) or color(0.2,0.2,0.2,1)
+                      local box_max_x = math.min(alpha_x + cx + check_size, alpha_x + alpha_w)
+                      local box_max_y = math.min(alpha_y + cy + check_size, alpha_y + alpha_h)
+                      if box_max_x > alpha_x + cx and box_max_y > alpha_y + cy then
+                        render_service.add_rect_filled(vector2(alpha_x + cx, alpha_y + cy), vector2(box_max_x, box_max_y), c_col, 0)
+                      end
+                end
+            end
+            local final_r, final_g, final_b = HSVToRGB(cp.h, cp.s, cp.v)
+            for i = 0, alpha_w, 2 do
+                local a_val = i / alpha_w
+                render_service.add_rect_filled(vector2(alpha_x + i, alpha_y), vector2(alpha_x + i + 2, alpha_y + alpha_h), color(final_r, final_g, final_b, a_val), 0)
+            end
+            render_service.add_rect(vector2(alpha_x, alpha_y), vector2(alpha_x + alpha_w, alpha_y + alpha_h), colors.border_black, 0, 1)
+            if left_click and IsMouseInRect(alpha_x, alpha_y, alpha_w, alpha_h) then
+                cp.a = math.max(0, math.min(1, (m.x - alpha_x) / alpha_w))
+            end
+            local cursor_x = alpha_x + (cp.a * alpha_w)
+            render_service.add_rect(vector2(cursor_x - 1, alpha_y - 2), vector2(cursor_x + 1, alpha_y + alpha_h + 2), color(1, 1, 1, 1), 0, 1)
+            cp.color = color(final_r, final_g, final_b, cp.a)
+            cp.callback(cp.color)
+        end
+        if Window.active_dropdown then
+            local dd = Window.active_dropdown
+            local elem = dd.element
+            local x, y, w = dd.x, dd.y, dd.w
+            local opt_h = 20
+            local max_opts = 8
+            local list_h = math.min(#elem.options, max_opts) * opt_h + 4
+            render_service.add_rect_filled(vector2(x, y), vector2(x + w, y + list_h), colors.item_bg, 0)
+            render_service.add_rect(vector2(x, y), vector2(x + w, y + list_h), colors.border_black, 0, 1)
+            local cur_y = y + 2
+            for _, opt in ipairs(elem.options) do
+                local is_selected = false
+                if elem.multi then
+                    is_selected = elem.value[opt]
+                else
+                    is_selected = (elem.value == opt)
+                end
+                local opt_hover = IsMouseInRect(x + 2, cur_y, w - 4, opt_h)
+                if opt_hover then
+                    render_service.add_rect_filled(vector2(x + 2, cur_y), vector2(x + w - 2, cur_y + opt_h), colors.hover, 0)
+                end
+                local t_col = is_selected and colors.accent or colors.text
+                render_service.add_text(vector2(x + 5, cur_y + 3), opt, t_col, 14, true)
+                if opt_hover and clicked then
+                    if elem.multi then
+                        elem.value[opt] = not elem.value[opt]
+                    else
+                        elem.value = opt
+                        Window.active_dropdown = nil
+                    end
+                    if elem.flag then Library.flags[elem.flag] = elem.value end
+                    elem.callback(elem.value)
+                end
+                cur_y = cur_y + opt_h
+            end
+        end
+    end
+    hook.add("render", "UI_" .. name, DrawWindow)
+    return Window
+end
+return Library
